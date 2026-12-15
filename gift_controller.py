@@ -38,8 +38,9 @@ from portfolio_features import PORTFOLIO_INDICATOR_REGISTRY, build_portfolio_fea
 from reward_rules import REWARD_RULE_REGISTRY, build_reward_rules
 from regime_detector import detect_market_regime
 from market_stats import get_market_stats, compute_strategy_hint
-from portfolio_env import PortfolioEnv
+from portfolio_env import PortfolioEnv, reward_mode_from_config
 from ppo_agent import PPOAgent
+from learning_curve import LearningCurve
 from metrics import sharpe_ratio, max_drawdown, sortino_ratio, calmar_ratio
 
 
@@ -287,8 +288,10 @@ class GIFTController:
         """Return the effective PBIR settings used by PortfolioEnv."""
         pbir_cfg = self.config.get(
             'pbir', self.config.get('potential_based_intrinsic_reward', {}))
+        reward_mode = reward_mode_from_config(pbir_cfg)
         return {
-            'enabled': bool(pbir_cfg.get('enabled', False)),
+            'enabled': reward_mode == 'pbir',
+            'reward_mode': reward_mode,
             'gamma': float(self.ppo_config.get('gamma', 0.99)),
             'scale': float(pbir_cfg.get('scale', 1.0)),
             'potential_clip': float(pbir_cfg.get('potential_clip', 1.0)),
@@ -298,7 +301,11 @@ class GIFTController:
     def _method_label(self) -> str:
         if self.disable_intrinsic_reward:
             return 'State-only GIFT'
-        return 'PBIR-GIFT' if self._pbir_settings()['enabled'] else 'Pure GIFT'
+        return {
+            'pbir': 'PBIR-GIFT', 'direct': 'Pure GIFT',
+            'matched_direct': 'Scale-matched direct GIFT',
+            'zero': 'GIFT without auxiliary reward',
+        }[self._pbir_settings()['reward_mode']]
 
     def _call_llm(self, prompt: str, system_msg: str = None) -> str:
         """Call the LLM with up to 3 retries.
@@ -510,12 +517,16 @@ class GIFTController:
             transaction_cost=self.transaction_cost,
         )
 
+        reward_calibration = None
+        if env.reward_mode == 'matched_direct':
+            reward_calibration = env.fit_direct_reward_scale()
         state_dim = env.state_dim
         print(f"  State dim: {state_dim}")
 
         hidden_dim = self.ppo_config.get('hidden_dim', 256)
         agent = PPOAgent(
             state_dim=state_dim,
+            n_assets=env.n_assets,
             hidden_dim=hidden_dim,
             actor_lr=self.ppo_config.get('actor_lr', 3e-4),
             critic_lr=self.ppo_config.get('critic_lr', 3e-4),
@@ -541,6 +552,19 @@ class GIFTController:
         all_phi_values = []
         reward_first_half = []
         reward_second_half = []
+
+        curve_settings = self.config.get('experiment', {}).get('learning_curve')
+        curve = None
+        if curve_settings is not None:
+            curve = LearningCurve(curve_settings, period, self.test_period, self.max_episodes)
+
+            def validate_checkpoint(validation_period):
+                return self._evaluate(
+                    agent, code_sample, reward_config, period=validation_period,
+                    label='Validation', direct_scale=getattr(env, 'direct_scale', None),
+                )
+
+            curve.checkpoint(0, agent, validate_checkpoint)
 
         for episode in range(self.max_episodes):
             state = env.reset()
@@ -568,9 +592,13 @@ class GIFTController:
                 state = next_state
 
             if len(states) > 1:
-                update_info = agent.update(states, actions, log_probs, rewards, dones, state)
+                update_info = agent.update(states, actions, log_probs, rewards, dones, state,
+                                           collect_diagnostics=curve is not None)
                 all_actor_losses.append(update_info['actor_loss'])
                 all_critic_losses.append(update_info['critic_loss'])
+                if curve is not None:
+                    curve.record_update(episode + 1, len(states), update_info)
+                    curve.checkpoint(episode + 1, agent, validate_checkpoint)
 
             all_rewards.append(episode_reward)
             all_returns.extend(episode_returns)
@@ -619,23 +647,25 @@ class GIFTController:
                                                 n_env_samples, dtype=int)
                 # Use equal weights for SHAP to avoid stale final-episode weights
                 saved_weights = env.weights.copy()
-                env.weights = np.ones(6) / 6
-                env_states = np.array([env._compute_state(idx) for idx in env_state_indices])
-                env.weights = saved_weights
-                # Extra dims: only LLM-generated features [50 : 50 + feature_dim * 5]
+                env.weights = np.full(env.n_assets, 1.0 / env.n_assets)
+                try:
+                    env_states = np.array([env._compute_state(idx) for idx in env_state_indices])
+                finally:
+                    env.weights = saved_weights
+                # Generated features follow ten compressed price features per stock.
                 feature_dim = code_sample.get('feature_dim', 0)
-                extra_end = 50 + feature_dim * 5
+                extra_start = 10 * len(self.tickers)
+                extra_end = extra_start + feature_dim * len(self.tickers)
                 raw_shap_profile = compute_critic_shap(
-                    agent.critic, env_states, extra_start=50, extra_end=extra_end,
+                    agent.critic, env_states, extra_start=extra_start, extra_end=extra_end,
                     device=device)
-                # Map SHAP dims (env-state: 50+s*feature_dim+j) to IC dims (revised-state: 120+j)
-                # Average SHAP across 5 stocks for each feature j
+                # Average each feature across stocks and map it back to its per-stock IC index.
                 shap_profile = {}
                 if raw_shap_profile and feature_dim > 0:
                     for j in range(feature_dim):
                         shap_vals = []
                         for s in range(len(self.tickers)):
-                            env_dim = 50 + s * feature_dim + j
+                            env_dim = extra_start + s * feature_dim + j
                             if env_dim in raw_shap_profile:
                                 shap_vals.append(raw_shap_profile[env_dim])
                         if shap_vals:
@@ -688,6 +718,10 @@ class GIFTController:
         except Exception as e:
             print(f"  IC/SHAP computation skipped: {e}")
 
+        if all_shaping_rewards:
+            ir_stats['applied_reward_mean'] = float(np.mean(all_shaping_rewards))
+            ir_stats['applied_reward_std'] = float(np.std(all_shaping_rewards))
+
         pbir = self._pbir_settings()
         if pbir['enabled']:
             if ir_stats:
@@ -710,6 +744,9 @@ class GIFTController:
                 )
             else:
                 print("  PBIR audit: enabled=True; diagnostics unavailable")
+        elif pbir['reward_mode'] in ('zero', 'matched_direct'):
+            print(f"  {self._method_label()}: applied daily auxiliary reward "
+                  f"std={ir_stats.get('applied_reward_std', float('nan')):.6f}")
         elif ir_stats:
             print("  Pure GIFT audit: direct intrinsic reward "
                   "(no potential difference)")
@@ -737,6 +774,7 @@ class GIFTController:
             training_diagnostics += f"final={all_actor_losses[-1]:.4f}\n"
 
         return {
+            **({'learning_curve': curve.result()} if curve is not None else {}),
             'agent': agent,
             'env': env,
             'sharpe': final_sharpe,
@@ -754,12 +792,13 @@ class GIFTController:
             'shap_profile': shap_profile,
             'regime_ic': regime_ic,
             'intrinsic_reward_stats': ir_stats,
+            'reward_calibration': reward_calibration,
             'training_diagnostics': training_diagnostics,
         }
 
     def _evaluate(self, agent: PPOAgent, code_sample: dict,
                   reward_config: dict, period: tuple = None,
-                  label: str = "Validation") -> dict:
+                  label: str = "Validation", direct_scale: float = None) -> dict:
         """Evaluate the agent on a given period (val or test).
 
         Uses a deterministic policy (the mean of the Dirichlet) and records
@@ -777,6 +816,7 @@ class GIFTController:
 
         env = PortfolioEnv(
             self.data_path, eval_config,
+            direct_scale=direct_scale,
             revise_state_fn=code_sample.get('revise_state_fn'),
             portfolio_features_fn=None,
             reward_rules_fn=(
@@ -799,7 +839,7 @@ class GIFTController:
             weights, _ = agent.select_action(state, deterministic=True)
             next_state, reward, done, info = env.step(weights)
             returns.append(info.get('portfolio_return', 0))
-            weights_history.append(info.get('weights', np.ones(6) / 6).copy())
+            weights_history.append(info.get('weights', env.weights).copy())
             state = next_state
 
         ep_sharpe = sharpe_ratio(returns)
@@ -934,8 +974,10 @@ def intrinsic_reward(updated_s):
         if pbir['enabled']:
             print("Reward path: LLM -> Phi(s) -> "
                   "scale*[gamma*Phi(s_t+1)-Phi(s_t)] -> PPO")
-        else:
+        elif pbir['reward_mode'] == 'direct':
             print("Reward path: LLM -> direct intrinsic reward r_LLM(s) -> PPO")
+        else:
+            print(f"Auxiliary reward mode: {pbir['reward_mode']}")
         if self.no_llm:
             print("Mode: NO_LLM (using default features & reward rules)")
         if self.fixed_artifact is not None:
@@ -1016,18 +1058,10 @@ def intrinsic_reward(updated_s):
                     "total_return": best["performance"]["total_return"],
                     "ic_profile": {str(k): f"{v:.4f}" for k, v in best.get("ic_profile", {}).items()},
                     "intrinsic_reward_stats": best.get("intrinsic_reward_stats", {}),
-                    "pbir": {
-                        "enabled": bool(self.config.get(
-                            'pbir', self.config.get(
-                                'potential_based_intrinsic_reward', {})).get(
-                                    'enabled', False)),
-                        "gamma": self.ppo_config.get('gamma', 0.99),
-                        "scale": self.config.get(
-                            'pbir', self.config.get(
-                                'potential_based_intrinsic_reward', {})).get(
-                                    'scale', 1.0),
-                    },
+                    "pbir": self._pbir_settings(),
                 }
+                if best['train_result']['reward_calibration'] is not None:
+                    record['reward_calibration'] = best['train_result']['reward_calibration']
                 self.iteration_history.append(record)
 
                 self._save_iteration(iteration, code_samples[best_idx], reward_config,
@@ -1046,6 +1080,10 @@ def intrinsic_reward(updated_s):
 
 
             except Exception as e:
+                if self.fixed_artifact is not None:
+                    # There is only one immutable candidate in a replay. A
+                    # failed fit must not look like a successful empty run.
+                    raise
                 print(f"  Iteration {iteration} failed: {e}")
                 import traceback
                 traceback.print_exc()
@@ -1062,8 +1100,11 @@ def intrinsic_reward(updated_s):
 
             # Recreate code_sample from best config (transfer learned features)
             best_code = self.best_config.get('code', '')
-            code_sample = self._default_code_config()
-            if best_code:
+            if self.fixed_artifact is not None:
+                code_sample = self.fixed_artifact['code_sample']
+            else:
+                code_sample = self._default_code_config()
+            if best_code and self.fixed_artifact is None:
                 try:
                     r = sandbox_validate(best_code)
                     if r['ok']:
@@ -1102,16 +1143,19 @@ def intrinsic_reward(updated_s):
             if self._pbir_settings()['enabled']:
                 print("  Strategy: keep revise_state + intrinsic_reward [Phi(s)] code, "
                       "apply PBIR difference in PortfolioEnv, train fresh PPO")
-            else:
+            elif pbir['reward_mode'] == 'direct':
                 print("  Strategy: keep revise_state + intrinsic_reward [r_LLM(s)] code, "
                       "apply direct Pure GIFT reward in PortfolioEnv, train fresh PPO")
+            else:
+                print(f"  Strategy: keep code and rules, train fresh PPO using {pbir['reward_mode']}")
             retrain_result = self._train_ppo(code_sample, reward_config,
                                               override_period=retrain_period)
 
             # Evaluate the retrained agent on the eval_period
             test_result = self._evaluate(
                 retrain_result['agent'], code_sample, reward_config,
-                period=eval_period, label="Test")
+                period=eval_period, label="Test",
+                direct_scale=retrain_result['env'].direct_scale)
 
             if self.run_ppo_baselines:
                 # Baseline 1: pure PPO retrain on test first 50%, eval last 50%
@@ -1150,6 +1194,7 @@ def intrinsic_reward(updated_s):
                 'transfer_strategy': 'V1_code_retrain',
                 'ppo_baselines_executed': self.run_ppo_baselines,
                 'retrain_period': list(retrain_period),
+                'reward_calibration': retrain_result['reward_calibration'],
                 'eval_period': list(eval_period),
                 'test_result': {k: v for k, v in test_result.items() if 'returns' not in k},
                 'baseline1_test_only': {k: v for k, v in baseline1_result.items() if 'returns' not in k},
@@ -1215,6 +1260,7 @@ def intrinsic_reward(updated_s):
 
         agent = PPOAgent(
             state_dim=state_dim,
+            n_assets=env.n_assets,
             hidden_dim=self.ppo_config.get('hidden_dim', 256),
             actor_lr=self.ppo_config.get('actor_lr', 3e-4),
             critic_lr=self.ppo_config.get('critic_lr', 3e-4),
@@ -1278,6 +1324,7 @@ def intrinsic_reward(updated_s):
 
         agent = PPOAgent(
             state_dim=state_dim,
+            n_assets=env_train.n_assets,
             hidden_dim=self.ppo_config.get('hidden_dim', 256),
             actor_lr=self.ppo_config.get('actor_lr', 3e-4),
             critic_lr=self.ppo_config.get('critic_lr', 3e-4),

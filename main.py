@@ -36,10 +36,11 @@ def main():
     parser.add_argument('--seed', type=int, default=None,
                         help='Random seed for reproducibility')
     parser.add_argument(
-        '--pbir-mode', choices=['config', 'enabled', 'disabled'],
+        '--pbir-mode', choices=['config', 'enabled', 'disabled', 'zero',
+                                'direct', 'matched_direct', 'pbir'],
         default='config',
-        help=('Override config.pbir.enabled for PBIR versus legacy direct-'
-              'intrinsic-reward ablations'))
+        help=('Override the auxiliary reward. enabled/disabled are aliases '
+              'for pbir/direct.'))
     parser.add_argument(
         '--fixed-artifact', type=str, default=None,
         help=('Verified shared-code artifact manifest. When supplied, GIFT '
@@ -52,7 +53,10 @@ def main():
     if args.pbir_mode != 'config':
         config['pbir'] = dict(config.get(
             'pbir', config.get('potential_based_intrinsic_reward', {})))
-        config['pbir']['enabled'] = args.pbir_mode == 'enabled'
+        reward_mode = {'enabled': 'pbir', 'disabled': 'direct'}.get(
+            args.pbir_mode, args.pbir_mode)
+        config['pbir']['reward_mode'] = reward_mode
+        config['pbir']['enabled'] = reward_mode == 'pbir'
     if args.fixed_artifact:
         config.setdefault('experiment', {})['fixed_artifact_path'] = str(
             Path(args.fixed_artifact).resolve())

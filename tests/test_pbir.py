@@ -159,3 +159,119 @@ def test_pure_gift_prompt_defines_direct_intrinsic_reward():
     assert 'directly produces the' in prompt
     assert 'does NOT compute gamma*Phi' in prompt
     assert 'POTENTIAL-BASED INTRINSIC REWARD SEMANTICS' not in prompt
+
+
+def test_explicit_reward_arms_keep_observations_rules_and_market_returns(tmp_path):
+    path = tmp_path / 'market.pkl'
+    _write_market(path)
+    actions = np.array([0.75, 0.25])
+
+    def revised(state):
+        return np.append(state, state[114])
+
+    def fixed_rule(**kwargs):
+        return 0.15, {'fixed_rule': True}
+
+    paths = {}
+    for mode in ('direct', 'matched_direct', 'pbir', 'zero'):
+        cfg = _config(enabled=(mode != 'pbir'))
+        cfg['pbir'].update(reward_mode=mode, shaping_clip=0.20, scale=1.5)
+        env = PortfolioEnv(str(path), cfg, revise_state_fn=revised,
+                           intrinsic_reward_fn=_price_potential, reward_rules_fn=fixed_rule)
+        if mode == 'matched_direct':
+            calibration = env.fit_direct_reward_scale()
+        initial = env.reset()
+        observations, financial, aux, base_with_rules = [initial], [], [], []
+        done = False
+        while not done:
+            state, reward, done, info = env.step(actions)
+            observations.append(state)
+            financial.append(info['portfolio_return'])
+            aux.append(info['intrinsic_reward'])
+            base_with_rules.append(reward - info['intrinsic_reward'])
+            assert info['trigger_log'] == {'fixed_rule': True}
+        paths[mode] = np.array(aux)
+        assert np.allclose(base_with_rules, np.asarray(financial) + 0.15)
+        if mode == 'direct':
+            reference_states, reference_returns = observations, financial
+        else:
+            np.testing.assert_allclose(observations, reference_states)
+            np.testing.assert_allclose(financial, reference_returns)
+    np.testing.assert_array_equal(paths['zero'], 0.0)
+    np.testing.assert_allclose(paths['direct'], [1.21, 1.22, 1.23, 1.24])
+    assert paths['pbir'][-1] == pytest.approx(-0.2)
+    assert calibration['n_transitions'] == 4
+    assert calibration['direct_std'] == pytest.approx(np.std(paths['direct']))
+    assert calibration['pbir_std'] == pytest.approx(np.std(paths['pbir']))
+    np.testing.assert_allclose(paths['matched_direct'], calibration['direct_scale'] * paths['direct'])
+    assert np.std(paths['matched_direct']) == pytest.approx(np.std(paths['pbir']))
+
+
+def test_matched_direct_requires_and_reuses_frozen_training_scale(tmp_path):
+    path = tmp_path / 'market.pkl'
+    _write_market(path, n_days=65)
+    cfg = _config()
+    cfg['pbir']['reward_mode'] = 'matched_direct'
+    kwargs = dict(revise_state_fn=_identity, intrinsic_reward_fn=_price_potential)
+    train = PortfolioEnv(str(path), cfg, train_period=('2020-01-01', '2020-01-30'), **kwargs)
+    audit = train.fit_direct_reward_scale()
+    test_period = ('2020-02-01', '2020-03-05')
+    actions = np.array([0.5, 0.5])
+    unfitted = PortfolioEnv(str(path), cfg, train_period=test_period, **kwargs)
+    unfitted.reset()
+    with pytest.raises(ValueError, match='fitted on the training period'):
+        unfitted.step(actions)
+    env = PortfolioEnv(str(path), cfg, train_period=test_period,
+                       direct_scale=audit['direct_scale'], **kwargs)
+    env.reset()
+    _, _, _, info = env.step(actions)
+    assert audit['period'] == ['2020-01-01', '2020-01-30']
+    assert audit['scored_period'] == ['2020-01-22', '2020-01-30']
+    assert info['intrinsic_reward'] == pytest.approx(info['raw_potential_next'] * audit['direct_scale'])
+
+
+def test_scale_matching_constant_signal(tmp_path):
+    path = tmp_path / 'market.pkl'
+    _write_market(path)
+    cfg = _config()
+    cfg['pbir']['reward_mode'] = 'matched_direct'
+    env = PortfolioEnv(str(path), cfg, revise_state_fn=_identity,
+                       intrinsic_reward_fn=lambda state: 1.0)
+    with pytest.raises(ValueError, match='Constant direct reward cannot match'):
+        env.fit_direct_reward_scale()
+    env.intrinsic_reward_fn = lambda state: 0.0
+    audit = env.fit_direct_reward_scale()
+    assert audit['status'] == 'both_constant'
+    assert audit['direct_scale'] == 1.0
+
+
+@pytest.mark.parametrize('basis, target, turnover, fee', [
+    (None, [0.5, 0.5], 0.0, 0.0),
+    ('previous_target', [1.0, 0.0], 0.5, 0.05),
+    ('drifted', [0.5, 0.5], 1 / 6, 0.025),
+    ('drifted', [2 / 3, 1 / 3], 0.0, 0.0),
+])
+def test_turnover_at_rebalance(tmp_path, basis, target, turnover, fee):
+    path = tmp_path / 'market.pkl'
+    _write_market(path)
+    with path.open('rb') as handle:
+        market = pickle.load(handle)
+    # On this step the equity doubles, cash earns zero and pretrade NAV is 1.5.
+    market['2020-01-22']['price']['AAA'].update(close=240.0, adjusted_close=240.0)
+    with path.open('wb') as handle:
+        pickle.dump(market, handle)
+    cfg = _config()
+    if basis is not None:
+        cfg['portfolio']['turnover_basis'] = basis
+
+    def turnover_rule(weights, prev_weights, **kwargs):
+        return 0.0, {'rule_turnover': float(np.abs(weights - prev_weights).sum() / 2)}
+
+    env = PortfolioEnv(str(path), cfg, reward_rules_fn=turnover_rule, transaction_cost=0.1)
+    env.reset()
+    _, _, _, info = env.step(np.asarray(target))
+    assert info['turnover_basis'] == (basis or 'previous_target')
+    assert info['turnover'] == pytest.approx(turnover)
+    assert info['trigger_log']['rule_turnover'] == pytest.approx(turnover)
+    assert info['transaction_cost'] == pytest.approx(fee)
+    assert info['portfolio_value'] == pytest.approx(1.5 - fee)

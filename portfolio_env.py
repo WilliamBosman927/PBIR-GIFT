@@ -27,6 +27,15 @@ WINDOW = 20   # lookback window in trading days
 STATE_CHANNELS = 6  # close, open, high, low, volume, adj_close per day
 
 
+def reward_mode_from_config(pbir_cfg: dict) -> str:
+    """Resolve the four-arm experiment setting or the historical PBIR switch."""
+    legacy_mode = 'pbir' if pbir_cfg.get('enabled', False) else 'direct'
+    mode = pbir_cfg.get('reward_mode', legacy_mode)
+    if mode not in ('zero', 'direct', 'matched_direct', 'pbir'):
+        raise ValueError(f"Unsupported pbir.reward_mode: {mode!r}")
+    return mode
+
+
 class PortfolioEnv:
     """RL environment for portfolio optimization.
 
@@ -40,7 +49,8 @@ class PortfolioEnv:
                  detect_regime_fn: Callable = None,
                  intrinsic_reward_fn: Callable = None,
                  train_period: tuple = None,
-                 transaction_cost: float = 0.001):
+                 transaction_cost: float = 0.001,
+                 direct_scale: Optional[float] = None):
         """Initialize environment.
 
         Args:
@@ -52,6 +62,8 @@ class PortfolioEnv:
             detect_regime_fn: regime_detector.detect_market_regime
             train_period: (start_date, end_date) strings
             transaction_cost: transaction cost rate
+            direct_scale: frozen matched-direct multiplier from the training
+                environment. Fit on training data before using this arm.
         """
         with open(data_path, 'rb') as f:
             self.raw_data = pickle.load(f)
@@ -65,6 +77,9 @@ class PortfolioEnv:
         self.detect_regime_fn = detect_regime_fn
         self.intrinsic_reward_fn = intrinsic_reward_fn
         self.transaction_cost = transaction_cost
+        self.turnover_basis = config.get('portfolio', {}).get('turnover_basis', 'previous_target')
+        if self.turnover_basis not in ('previous_target', 'drifted'):
+            raise ValueError(f"Unsupported portfolio.turnover_basis: {self.turnover_basis!r}")
 
         # PBIR is deliberately environment-side: generated code returns Phi(s)
         # and the environment converts it to gamma*Phi(s') - Phi(s).  Using the
@@ -73,10 +88,14 @@ class PortfolioEnv:
         # accepted so existing experiment YAML files do not break.
         pbir_cfg = config.get(
             'pbir', config.get('potential_based_intrinsic_reward', {}))
-        self.pbir_enabled = bool(pbir_cfg.get('enabled', False))
+        self.reward_mode = reward_mode_from_config(pbir_cfg)
+        self.pbir_enabled = self.reward_mode == 'pbir'
+        self.direct_scale = direct_scale
+        if direct_scale is not None and (not np.isfinite(direct_scale) or direct_scale < 0):
+            raise ValueError("direct_scale must be finite and nonnegative")
         ppo_gamma = float(config.get('ppo', {}).get('gamma', 0.99))
         configured_gamma = pbir_cfg.get('gamma')
-        if (self.pbir_enabled and configured_gamma is not None
+        if (self.reward_mode in ('pbir', 'matched_direct') and configured_gamma is not None
                 and not np.isclose(float(configured_gamma), ppo_gamma)):
             raise ValueError(
                 "PBIR gamma must equal ppo.gamma to preserve policy invariance")
@@ -96,6 +115,14 @@ class PortfolioEnv:
                           if train_period[0] <= d <= train_period[1]]
         else:
             self.dates = self.all_dates
+
+        self._split_factors = {}
+        self._raw_share_volume = False
+        ledger = config.get('data', {}).get('observation_splits')
+        if ledger is not None:
+            from split_adjustment import split_factors
+            self._split_factors = split_factors(ledger, self.tickers, self.dates)
+            self._raw_share_volume = ledger['volume_basis'] == 'raw_shares'
 
         # Pre-extract price matrices
         self._build_price_matrix()
@@ -147,6 +174,16 @@ class PortfolioEnv:
             state[offset + 4] = day_data.get('volume', 0.0)
             state[offset + 5] = day_data.get('adjusted_close',
                                               day_data.get('close', 0.0))
+        factors = self._split_factors.get(ticker)
+        if factors is not None:
+            # A 5:1 split divides earlier OHLC by five from its ex-date onward.
+            # Each observation uses only splits effective through its own date.
+            window_factors = factors[start_idx:end_idx]
+            multipliers = window_factors / window_factors[-1]
+            rows = state.reshape(WINDOW, STATE_CHANNELS)[:len(multipliers)]
+            rows[:, :4] *= multipliers[:, None]
+            if self._raw_share_volume:
+                rows[:, 4] /= multipliers
         return state
 
     def _get_raw_states_dict(self, date_idx: int) -> Dict[str, np.ndarray]:
@@ -170,11 +207,11 @@ class PortfolioEnv:
         """Compute the full observation vector.
 
         Layout (concatenated):
-          - Compressed raw state:        10 dims * 5 stocks = 50
-          - Revised features (extras):    K dims * 5 stocks  (LLM-generated)
+          - Compressed raw state:        10 dims per stock
+          - Revised features (extras):    K dims per stock (LLM-generated)
           - Portfolio-level features:     P dims
           - Regime vector:                 3 dims (trend / volatility / risk)
-          - Current weights:               6 dims
+          - Current weights:               N stocks and cash
         """
         raw_states = self._get_raw_states_dict(date_idx)
 
@@ -186,7 +223,7 @@ class PortfolioEnv:
             compressed.append(self._compress_raw_state(raw_states[ticker]))
         parts.append(np.concatenate(compressed))
 
-        # Revised extras per stock (K * 5)
+        # Revised extras per stock
         if self.revise_state_fn:
             # First pass: detect extras dimension from any stock that produces extras
             extras_dim = None
@@ -209,9 +246,9 @@ class PortfolioEnv:
             if extras_dim is not None:
                 parts.append(np.concatenate(revised_per_stock))
             else:
-                parts.append(np.zeros(5))
+                parts.append(np.zeros(len(self.tickers)))
         else:
-            parts.append(np.zeros(5))
+            parts.append(np.zeros(len(self.tickers)))
 
         # Portfolio features
         if self.portfolio_features_fn:
@@ -247,7 +284,7 @@ class PortfolioEnv:
     def reset(self) -> np.ndarray:
         """Reset the environment to the start of the period.
 
-        Weights are initialised to equal-weight ``(1/6)`` and portfolio value
+        Weights are initialised equally across all stocks and cash, and portfolio value
         to ``1.0``.
         """
         self.current_step = WINDOW  # need WINDOW days of history
@@ -278,11 +315,57 @@ class PortfolioEnv:
         except Exception:
             return 0.0
 
+    def _pbir_reward(self, current, following):
+        reward = self.pbir_scale * (self.pbir_gamma * following - current)
+        if self.pbir_shaping_clip > 0:
+            reward = np.clip(reward, -self.pbir_shaping_clip, self.pbir_shaping_clip)
+        return reward
+
+    def fit_direct_reward_scale(self) -> dict:
+        """Fit a multiplier using every scored transition of this training path.
+
+        One sample per trading day, independent of the number of PPO episodes.
+        Direct uses the observed next score even at termination. PBIR uses the
+        same terminal boundary, scale and clipping as the actual reward path.
+        """
+        if self.reward_mode != 'matched_direct':
+            raise ValueError("Only matched_direct fits a direct-reward multiplier")
+        if len(self.dates) < WINDOW + 3:
+            raise ValueError("Scale calibration requires at least two training transitions")
+        if not self.intrinsic_reward_fn or not self.revise_state_fn:
+            raise ValueError("Scale calibration requires both frozen generated functions")
+        phi = np.asarray([self._mean_potential(i) for i in range(WINDOW, len(self.dates))])
+        direct = phi[1:]
+        following = direct.copy()
+        if self.pbir_terminal_zero:
+            following[-1] = 0.0
+        shaping = self._pbir_reward(phi[:-1], following)
+        direct_std = float(np.std(direct))
+        pbir_std = float(np.std(shaping))
+        if not np.isfinite([direct_std, pbir_std]).all():
+            raise ValueError("Non-finite calibration reward standard deviation")
+        if direct_std <= 1e-12:
+            if pbir_std > 1e-12:
+                raise ValueError("Constant direct reward cannot match variable PBIR reward")
+            scale = 1.0
+            status = 'both_constant'
+        else:
+            scale = pbir_std / direct_std
+            status = 'matched'
+        self.direct_scale = scale
+        return {
+            'period': [self.dates[0], self.dates[-1]],
+            'scored_period': [self.dates[WINDOW + 1], self.dates[-1]],
+            'n_transitions': len(direct), 'ddof': 0,
+            'direct_std': direct_std, 'pbir_std': pbir_std,
+            'direct_scale': scale, 'status': status,
+        }
+
     def step(self, target_weights: np.ndarray):
         """Execute one trading step.
 
         Args:
-            target_weights: array of shape ``(6,)``; should sum to 1.
+            target_weights: one weight per stock followed by cash; should sum to 1.
 
         Returns:
             ``next_state, reward, done, info``.
@@ -291,8 +374,14 @@ class PortfolioEnv:
         transaction cost -> reward = base mean-variance + reward rules +
         ``scale * (gamma * Phi(s_next) - Phi(s))`` -> emit next state.
         """
+        if (self.reward_mode == 'matched_direct' and self.direct_scale is None
+                and self.intrinsic_reward_fn is not None):
+            raise ValueError("matched_direct needs a multiplier fitted on the training period")
+
         # Normalize weights
         target_weights = np.clip(target_weights, 0, 1)
+        if target_weights.shape != (self.n_assets,):
+            raise ValueError(f"Expected {self.n_assets} action weights (stocks and cash), got {target_weights.shape}")
         total = target_weights.sum()
         if total > 1e-8:
             target_weights = target_weights / total
@@ -330,9 +419,17 @@ class PortfolioEnv:
         # Portfolio return before transaction costs
         port_return = float(np.dot(prev_weights, all_returns))
 
-        # Transaction cost
-        turnover = float(np.sum(np.abs(target_weights - prev_weights))) / 2.0
-        tc_cost = turnover * self.transaction_cost
+        # The previous target earns the close-to-close return. Under drifted
+        # accounting, rebalance at the new close and charge on pretrade NAV.
+        rebalance_from = prev_weights
+        cost_base = 1.0
+        if self.turnover_basis == 'drifted':
+            cost_base = 1.0 + port_return
+            if cost_base <= 0.0:
+                raise ValueError("Pretrade portfolio value must be positive for drifted turnover")
+            rebalance_from = prev_weights * (1.0 + all_returns) / cost_base
+        turnover = float(np.sum(np.abs(target_weights - rebalance_from))) / 2.0
+        tc_cost = turnover * self.transaction_cost * cost_base
 
         # Net return
         net_return = port_return - tc_cost
@@ -341,11 +438,7 @@ class PortfolioEnv:
         self.portfolio_value *= (1 + net_return)
         self.peak_value = max(self.peak_value, self.portfolio_value)
 
-        # Update weights (drift + rebalance)
-        drifted = prev_weights * (1 + all_returns)
-        drifted_sum = drifted.sum()
-        if drifted_sum > 1e-8:
-            drifted = drifted / drifted_sum
+        # Post-trade weights after proportional charges.
         self.weights = target_weights
 
         # Compute reward
@@ -375,7 +468,7 @@ class PortfolioEnv:
 
             rule_bonus, trigger_log = self.reward_rules_fn(
                 weights=self.weights,
-                prev_weights=prev_weights,
+                prev_weights=rebalance_from,
                 regime_vector=regime,
                 portfolio_features=port_feats,
                 base_reward=base_reward,
@@ -387,11 +480,11 @@ class PortfolioEnv:
         phi_next = (
             0.0 if done and self.pbir_terminal_zero else raw_phi_next)
         if self.pbir_enabled:
-            intrinsic_r = self.pbir_scale * (
-                self.pbir_gamma * phi_next - phi_current)
-            if self.pbir_shaping_clip > 0:
-                intrinsic_r = float(np.clip(
-                    intrinsic_r, -self.pbir_shaping_clip, self.pbir_shaping_clip))
+            intrinsic_r = self._pbir_reward(phi_current, phi_next)
+        elif self.reward_mode == 'zero':
+            intrinsic_r = 0.0
+        elif self.reward_mode == 'matched_direct' and self.direct_scale is not None:
+            intrinsic_r = self.direct_scale * raw_phi_next
         else:
             # Legacy behavior for a clean PBIR ablation.
             intrinsic_r = raw_phi_next
@@ -405,11 +498,13 @@ class PortfolioEnv:
             'portfolio_return': net_return,
             'transaction_cost': tc_cost,
             'turnover': turnover,
+            'turnover_basis': self.turnover_basis,
             'drawdown': current_drawdown,
             'portfolio_value': self.portfolio_value,
             'weights': self.weights.copy(),
             'trigger_log': trigger_log,
             'intrinsic_reward': float(intrinsic_r),
+            'reward_mode': self.reward_mode,
             'potential_current': float(phi_current),
             'potential_next': float(phi_next),
             'raw_potential_next': float(raw_phi_next),

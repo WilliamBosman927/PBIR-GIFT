@@ -1,0 +1,98 @@
+{
+  "id": "historical_D2_disjoint_v1",
+  "d1": [
+    "TSLA",
+    "NFLX",
+    "AMZN",
+    "MSFT",
+    "JNJ"
+  ],
+  "old_d2": [
+    "MSFT",
+    "AMZN",
+    "JNJ",
+    "XOM",
+    "CAT"
+  ],
+  "new_d2": [
+    "CSCO",
+    "NKE",
+    "UNH",
+    "XOM",
+    "CAT"
+  ],
+  "overlap_before": [
+    "AMZN",
+    "JNJ",
+    "MSFT"
+  ],
+  "overlap_after": [],
+  "replacements": [
+    {
+      "outgoing": "MSFT",
+      "sector": "XLK",
+      "selected": "CSCO",
+      "ranking": [
+        {
+          "ticker": "CSCO",
+          "sha256": "1e477f590d4613e612c0c0faa11fe1b57a496f16506896b3441c7711f520bc04"
+        },
+        {
+          "ticker": "AAPL",
+          "sha256": "1eb44d625271a4eb75016f276d13783617c012685cb598f20ae93249164c0121"
+        },
+        {
+          "ticker": "IBM",
+          "sha256": "973a4a818d799636d44525dfac347ef440bc67f5e33c404d7824a784465abead"
+        },
+        {
+          "ticker": "INTC",
+          "sha256": "a1d2c920462d08681d31e343e9898d6a450178cfca52b757c9f02bd8377229f5"
+        },
+        {
+          "ticker": "V",
+          "sha256": "de5a6f78116eca62d7fc5ce159d23ae6b889b365a1739ad2cf36f925a140d0cc"
+        }
+      ]
+    },
+    {
+      "outgoing": "AMZN",
+      "sector": "XLY",
+      "selected": "NKE",
+      "ranking": [
+        {
+          "ticker": "NKE",
+          "sha256": "2446d5d7e68e0d9967781615282151f5c73b4ef2b507455a153853b098f33106"
+        },
+        {
+          "ticker": "HD",
+          "sha256": "323e41792751e840ad9e398d5057120cb1f1b730acbb193ee6498eb3b481059c"
+        },
+        {
+          "ticker": "MCD",
+          "sha256": "f75ba00a00e32d5b3a29550897de6c7d1290dc60fbd706d075157e9de1cd1666"
+        }
+      ]
+    },
+    {
+      "outgoing": "JNJ",
+      "sector": "XLV",
+      "selected": "UNH",
+      "ranking": [
+        {
+          "ticker": "UNH",
+          "sha256": "36877c0a7e6cd61bcedfc54da8f924f0942dd2c0ce544039e87af5849f9392b2"
+        },
+        {
+          "ticker": "MRK",
+          "sha256": "673f3ea02451550fd653e02145c45b07ab38298ad3c35b277d8186be2ba503da"
+        },
+        {
+          "ticker": "PFE",
+          "sha256": "732df12a95b516561dc33780bfe56d2526b5fe877123d36741797214c226317f"
+        }
+      ]
+    }
+  ],
+  "selection_plan_sha256": "8b5ce248f87eecf0435df018387047c2e75488fc5264bf9b9c8b64c4e09e362b"
+}

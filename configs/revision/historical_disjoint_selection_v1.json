@@ -1,0 +1,17 @@
+{
+  "id": "historical_D2_disjoint_v1",
+  "design_date": "2026-12-10",
+  "as_of": "2019-01-01",
+  "roster_source": "https://www.sec.gov/Archives/edgar/data/1041130/000119312518351994/d597585dn30d.htm",
+  "roster_as_of": "2018-10-31",
+  "membership_change_crosscheck": "https://www.spglobal.com/spdji/en/documents/additional-material/spdji-the-changing-dow-jones-industrial-average.pdf",
+  "sector_source": "https://www.sec.gov/Archives/edgar/data/1064641/000119312518342039/d623019dncsr.htm",
+  "sector_holdings_as_of": "2018-09-30",
+  "djia": ["MMM","AXP","AAPL","BA","CAT","CVX","CSCO","KO","DWDP","XOM","GS","HD","INTC","IBM","JNJ","JPM","MCD","MRK","MSFT","NKE","PFE","PG","TRV","UTX","UNH","VZ","V","WBA","WMT","DIS"],
+  "d1": ["TSLA","NFLX","AMZN","MSFT","JNJ"],
+  "old_d2": ["MSFT","AMZN","JNJ","XOM","CAT"],
+  "replacement_strata": {"MSFT":"XLK","AMZN":"XLY","JNJ":"XLV"},
+  "djia_by_target_sector": {"XLK":["AAPL","CSCO","IBM","INTC","MSFT","V"],"XLY":["HD","MCD","NKE"],"XLV":["JNJ","MRK","PFE","UNH"]},
+  "rule": "Keep the original D1 unchanged. Keep each nonoverlapping old D2 slot unchanged. For each overlapping slot in old D2 order, restrict the historical DJIA roster to members of the outgoing stock's historical sector fund. Exclude the union of old D1 and D2. Choose the smallest hexadecimal SHA-256 of the uppercase ASCII ticker, without salt or newline, breaking a tie by ticker. Never replace a selected stock because of missing data, subsequent corporate actions, returns or observed correlation.",
+  "scope": "Retrospective change to three old slots. No endpoint, market return, or 2024-2026 constituent list is used in the rule. Existing panels and results are preserved. D1 remains the development anchor. No additional historical period is held out by changing constituents."
+}

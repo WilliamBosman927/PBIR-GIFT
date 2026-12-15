@@ -158,36 +158,39 @@ def materialize_shared_code_artifact(
         dataset: str,
         window: str,
         seed: int,
+        *,
+        source_method: str = "pbir",
 ) -> tuple[Path, dict[str, Any], str]:
-    """Copy the Stage-B PBIR winner into one verified shared replay artifact.
+    """Copy a Stage-B train-selected winner into a verified replay artifact.
 
-    The source PBIR run already performed the LLM search and train-only code
-    selection. Stage-C does not call the LLM again: it gives this exact code
-    and reward-rule payload to both members of the pair.
+    The PBIR default preserves the original Stage-C artifact bytes.
     """
+    if source_method not in {"pbir", "pure_gift"}:
+        raise ValueError(f"Unknown source method: {source_method}")
+    source_label = "PBIR" if source_method == "pbir" else "Pure GIFT"
     source_cell = source_root / dataset / window / f"seed_{seed}"
     pair_summary_path = source_cell / "final_pair_summary.json"
-    source_method = source_cell / "methods" / "pbir"
-    summary_path = source_method / "summary.json"
+    method_dir = source_cell / "methods" / source_method
+    summary_path = method_dir / "summary.json"
     if not pair_summary_path.is_file() or not summary_path.is_file():
         raise FileNotFoundError(
-            "Completed Stage-B PBIR source is missing for "
+            f"Completed Stage-B {source_label} source is missing for "
             f"{dataset}/{window}/seed_{seed}: {source_cell}")
     pair_summary = _load_json_mapping(pair_summary_path, "Stage-B pair summary")
     if pair_summary.get("status") not in {"completed", "skipped_existing"}:
         raise ValueError(
             f"Stage-B source cell is not complete: {pair_summary_path}")
-    source_summary = _load_json_mapping(summary_path, "Stage-B PBIR summary")
+    source_summary = _load_json_mapping(summary_path, f"Stage-B {source_label} summary")
     best_iteration = source_summary.get("best_iteration")
     if not isinstance(best_iteration, int) or best_iteration < 1:
         raise ValueError(
-            f"Stage-B PBIR best_iteration is invalid: {best_iteration!r}")
-    iteration_dir = source_method / f"iteration_{best_iteration}"
+            f"Stage-B {source_label} best_iteration is invalid: {best_iteration!r}")
+    iteration_dir = method_dir / f"iteration_{best_iteration}"
     source_code = iteration_dir / "code.py"
     source_config = iteration_dir / "config.json"
     if not source_code.is_file() or not source_config.is_file():
         raise FileNotFoundError(
-            f"Best Stage-B PBIR iteration artifact is incomplete: {iteration_dir}")
+            f"Best Stage-B {source_label} iteration artifact is incomplete: {iteration_dir}")
 
     source_code_bytes = source_code.read_bytes()
     code_text = None
@@ -210,10 +213,10 @@ def materialize_shared_code_artifact(
     sandbox = sandbox_validate(code_text)
     if not sandbox["ok"]:
         raise ValueError(
-            "Stage-B PBIR winner no longer passes the code sandbox: "
+            f"Stage-B {source_label} winner no longer passes the code sandbox: "
             f"{sandbox['errors']}")
     source_reward = _load_json_mapping(
-        source_config, "Stage-B PBIR iteration config")
+        source_config, f"Stage-B {source_label} iteration config")
     reward_rules = source_reward.get("reward_rules", [])
     if not isinstance(reward_rules, list):
         raise ValueError(f"Stage-B reward_rules must be a list: {source_config}")
@@ -233,7 +236,7 @@ def materialize_shared_code_artifact(
         "feature_dim": sandbox["feature_dim"],
         "state_dim": sandbox["state_dim"],
         "rationale": (
-            "Frozen from the Stage-B PBIR train-selected best iteration; "
+            f"Frozen from the Stage-B {source_label} train-selected best iteration; "
             "shared unchanged by PBIR-GIFT and Pure GIFT in the controlled replay."),
     }
     reward_bytes = json.dumps(
@@ -254,7 +257,7 @@ def materialize_shared_code_artifact(
             "dataset": dataset,
             "window": window,
             "seed": seed,
-            "method": "pbir",
+            "method": source_method,
             "best_iteration": best_iteration,
             "selection_sha256": pair_summary.get("selection_sha256"),
             "source_code_encoding": source_encoding,

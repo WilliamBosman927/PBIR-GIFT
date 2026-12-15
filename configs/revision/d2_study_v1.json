@@ -1,0 +1,20 @@
+{
+  "study": "D2-end-to-end-v1",
+  "frozen_on": "2026-12-10",
+  "design": "Retrospective D2 evaluation. D1 is the development panel. No tuning on D2.",
+  "panels": {"D1":["TSLA","NFLX","AMZN","MSFT","JNJ"],"D2":["CSCO","NKE","UNH","XOM","CAT"]},
+  "input_dir": "data/revision/historical_disjoint_v1",
+  "hashes": {"portfolio_historical_d2.pkl":"c7b9d198a7769bc05d63ffb36ed65eba125a4709f67d8fd267d29358faa667d8","splits.json":"8b8ce0adce9d74a8bf7c5ac517ebbf0a71c262c8b05a2f57962d4fe6810ccdc9","provenance.json":"7eeb9ded3335ee9a8e08102b1dd7f4121adef8aa28b4bc631c619510f65c25da"},
+  "selection_file_sha256": "9b842765352e1cc39245fd4a9bec771a7aeeabe4d803ad5d73a4051d971e205f",
+  "selected_ppo": {"epochs_per_update":10,"max_episodes":50,"actor_lr":0.0005,"clip_epsilon":0.3,"entropy_coef":0.001},
+  "ppo_fixed": {"batch_size":64,"critic_lr":0.0003,"critic_weight_decay":0.00001,"dropout_rate":0.1,"gae_lambda":0.95,"gamma":0.99,"hidden_dim":256,"max_grad_norm":0.5,"use_twin_critic":true,"value_clip_epsilon":0.2},
+  "portfolio": {"default_lambda":0.5,"transaction_cost":0.001,"window":20,"turnover_basis":"previous_target"},
+  "pbir": {"enabled":true,"scale":1.0,"potential_clip":1.0,"shaping_clip":0.0,"terminal_zero":true},
+  "llm": {"provider":"bailian","model":"qwen-plus-2025-12-01","base_url":"https://dashscope.aliyuncs.com/compatible-mode/v1","temperature":0.7},
+  "generation": {"max_iterations":5,"sample_count":3},
+  "windows":["W1","W2","W3","W4","W5","W6"],
+  "function_seeds":[42,123,456], "ppo_seeds":[11,29,47],
+  "sources":["pure_gift","pbir"], "arms":["zero","direct","matched_direct","pbir"],
+  "launch": {"windows":["W1"],"function_seeds":[42],"both_sources":true,"ppo_seeds":[11,29,47]},
+  "analysis": {"endpoint":"net_test_sharpe","primary":"pbir source / pbir arm minus pure_gift source / direct arm","mechanism":["pbir-zero","pbir-matched_direct"],"bootstrap_block":10,"sensitivity":[5,20],"replicates":5000,"bootstrap_seed":20261210}
+}

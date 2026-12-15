@@ -1,2 +1,10 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# The Colab extension identifies the embedded worker by its exact bytes.
+scripts/manual_holdout_session.py text eol=lf
+
+# Worker fingerprints include line endings.
+*.py text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+run_reward_mechanism.py -text

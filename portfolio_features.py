@@ -270,7 +270,7 @@ def build_portfolio_features(selection: list, tickers: list = None,
             if pk in entry['param_ranges']:
                 lo, hi = entry['param_ranges'][pk]
                 merged[pk] = type(pv)(np.clip(pv, lo, hi))
-        funcs.append((entry['fn'], merged))
+        funcs.append((name, entry['fn'], merged))
         output_dims.append(entry['output_dim'])
 
     if not funcs:
@@ -283,7 +283,14 @@ def build_portfolio_features(selection: list, tickers: list = None,
 
     def compute_portfolio_feats(raw_states, current_weights=None):
         features = []
-        for idx, (fn, params) in enumerate(_funcs):
+        for idx, (name, fn, params) in enumerate(_funcs):
+            n = len(raw_states)
+            if name == 'rolling_correlation':
+                dim = n * (n - 1) // 2
+            elif name in ('momentum_rank', 'relative_strength', 'mean_reversion_score'):
+                dim = n
+            else:
+                dim = _output_dims[idx]
             try:
                 result = fn(raw_states, current_weights=current_weights, **params)
                 if not isinstance(result, np.ndarray):
@@ -291,10 +298,10 @@ def build_portfolio_features(selection: list, tickers: list = None,
                 if result.ndim != 1:
                     result = result.flatten()
                 if np.any(np.isnan(result)) or np.any(np.isinf(result)):
-                    result = np.zeros(_output_dims[idx])
+                    result = np.zeros(dim)
                 features.append(result)
             except Exception:
-                features.append(np.zeros(_output_dims[idx]))
+                features.append(np.zeros(dim))
         if not features:
             return np.zeros(3)
         return np.concatenate(features)

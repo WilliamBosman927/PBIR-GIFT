@@ -23,7 +23,7 @@ def rule_penalize_concentration(weights: np.ndarray, params: dict,
     """Penalize over-concentration: penalty applied when any stock weight exceeds ``max_weight``."""
     max_weight = params.get('max_weight', 0.35)
     penalty = params.get('penalty', 0.1)
-    stock_weights = weights[:5]
+    stock_weights = weights[:-1]
     max_w = float(np.max(stock_weights))
     if max_w > max_weight:
         return -penalty * (max_w - max_weight) / (1.0 - max_weight + 1e-8)
@@ -35,7 +35,7 @@ def rule_reward_diversification(weights: np.ndarray, params: dict,
     """Reward diversification: bonus when at least ``min_stocks`` stocks each have weight > 5%."""
     min_stocks = int(params.get('min_stocks', 3))
     bonus = params.get('bonus', 0.05)
-    stock_weights = weights[:5]
+    stock_weights = weights[:-1]
     held = int(np.sum(stock_weights > 0.05))
     if held >= min_stocks:
         return bonus
@@ -63,7 +63,7 @@ def rule_regime_defensive(weights: np.ndarray, params: dict,
     if regime_vector is None:
         return 0.0
     risk_level = float(regime_vector[2])
-    cash_weight = float(weights[5]) if len(weights) > 5 else 0.0
+    cash_weight = float(weights[-1])
     if risk_level > crisis_threshold and cash_weight > 0.2:
         return cash_bonus * cash_weight
     return 0.0
@@ -76,7 +76,7 @@ def rule_momentum_alignment(weights: np.ndarray, params: dict,
     if portfolio_features is None or 'momentum_rank' not in portfolio_features:
         return 0.0
     ranks = portfolio_features['momentum_rank']
-    stock_weights = weights[:5]
+    stock_weights = weights[:-1]
     if np.std(stock_weights) < 1e-8 or np.std(ranks) < 1e-8:
         return 0.0
     corr = np.corrcoef(stock_weights, ranks)[0, 1]

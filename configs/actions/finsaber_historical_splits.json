@@ -1,0 +1,12 @@
+{
+  "start": "2019-01-01",
+  "end": "2023-12-31",
+  "tickers": ["AMZN", "CAT", "JNJ", "MSFT", "NFLX", "TSLA", "XOM"],
+  "volume_basis": "as_supplied",
+  "notes": "For the historical FINSABER packets only. Raw OHLC use contemporaneous share units. Preserve stored volume and adjusted_close for the paired OHLC sensitivity. Dates are the first split-adjusted trading sessions.",
+  "events": [
+    {"ticker": "TSLA", "date": "2020-08-31", "ratio": 5, "source": "https://ir.tesla.com/press-release/tesla-announces-five-one-stock-split"},
+    {"ticker": "AMZN", "date": "2022-06-06", "ratio": 20, "source": "https://www.sec.gov/Archives/edgar/data/1018724/000110465922065872/tm2215904d1_8k.htm"},
+    {"ticker": "TSLA", "date": "2022-08-25", "ratio": 3, "source": "https://ir.tesla.com/press-release/tesla-announces-three-one-stock-split"}
+  ]
+}

@@ -251,7 +251,8 @@ class PPOAgent:
         returns = advantages + torch.FloatTensor(values_list[:-1]).to(self.device)
         return advantages, returns
 
-    def update(self, states, actions, log_probs_old, rewards, dones, next_state):
+    def update(self, states, actions, log_probs_old, rewards, dones, next_state,
+               collect_diagnostics=False):
         """PPO update: compute GAE then run multiple mini-batch passes.
 
         Includes:
@@ -275,6 +276,22 @@ class PPOAgent:
             rewards_t.cpu().numpy(), values_v1_np, values_v2_np,
             dones_t.cpu().numpy(), next_value,
         )
+
+        diagnostics = {}
+        if collect_diagnostics:
+            # Compare the pre-update critic to the realized discounted return
+            # of this training rollout, including the actual auxiliary reward.
+            baseline = (values_v1_np if values_v2_np is None
+                        else np.minimum(values_v1_np, values_v2_np))
+            realized = np.empty(len(rewards), dtype=np.float64)
+            future_return = next_value
+            for t in reversed(range(len(rewards))):
+                future_return = rewards[t] + self.gamma * (1 - dones[t]) * future_return
+                realized[t] = future_return
+            diagnostics = {
+                'value_rmse_discounted_return': float(np.sqrt(np.mean((baseline - realized) ** 2))),
+                'raw_advantage_variance': float(advantages.var(unbiased=False).item()),
+            }
 
         if len(advantages) > 1:
             advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
@@ -347,6 +364,7 @@ class PPOAgent:
         return {
             'actor_loss': total_actor_loss / max(n_updates, 1),
             'critic_loss': total_critic_loss / max(n_updates, 1),
+            **diagnostics,
         }
 
     def save(self, path):

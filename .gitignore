@@ -50,6 +50,9 @@ nohup.out
 
 # Data (users provide their own files; see README)
 data/raw/
+data/revision/
+evidence/mechanism_sources/
+output/
 data/processed/
 data/*.csv
 
@@ -102,3 +105,14 @@ report
 !data/portfolio_5stocks.pkl
 !data/portfolio_5stocks2.pkl
 !data/portfolio_5stocks2.csv
+
+# New research inputs and cloud receipts are private.
+/private/
+/data/revision/
+/results/
+/output/*.ipynb
+/output/*private*/
+/output/*verified*.zip
+/output/*inputs*.zip
+/output/PBIR_historical_D2*.zip
+/output/PBIR*code*.zip

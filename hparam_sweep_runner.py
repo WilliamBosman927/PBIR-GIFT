@@ -1,8 +1,9 @@
 """Shared, collision-safe hyperparameter sweep runner for PBIR-GIFT.
 
-The formal Stage-A entry point binds this implementation to the dedicated
-Dataset-1, Window-1 validation configuration. Keeping the implementation here
-guarantees consistent validation, PBIR semantics, naming, and result schema.
+The two public entry points, ``run_hparam_sweep.py`` and
+``run_hparam_sweep2.py``, bind this runner to a different base config and
+pickle dataset.  Keeping the implementation here guarantees that both data
+panels use the same validation, PBIR semantics, naming, and result schema.
 """
 
 from __future__ import annotations

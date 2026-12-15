@@ -1,0 +1,14 @@
+format_version: 1
+freeze_date: "2026-12-04"
+window: ["2024-07-01", "2025-12-31"]
+universe: SPDR Dow Jones Industrial Average ETF Trust stock holdings on 2024-04-30
+roster_source: https://www.sec.gov/Archives/edgar/data/1041130/000119312524166432/d693374dn30d.htm
+roster: [AAPL, AMGN, AMZN, AXP, BA, CAT, CRM, CSCO, CVX, DIS, DOW, GS, HD, HON, IBM, INTC, JNJ, JPM, KO, MCD, MMM, MRK, MSFT, NKE, PG, TRV, UNH, V, VZ, WMT]
+exclusion_basis: Union of data.tickers in existing root and configs/**/*.yaml panel, demo and experimental configurations, before this revision.
+excluded: [AAPL, ABT, AMZN, BA, CAT, COP, CSCO, CVX, EOG, GE, GOOGL, JNJ, JPM, LLY, LMT, META, MRK, MSFT, NFLX, NVDA, PFE, SLB, TSLA, UNH, UNP, WM, WMT, XOM]
+selection: Remove excluded names, rank ascending by SHA-256 of the uppercase ASCII ticker with no salt. Take the first twelve. Alternate tickers between A and B starting with A. Retain 2024 entrants/exits and original panel assignment throughout. Missing data or a delisting stops preparation for review, without substitution.
+panels:
+  A: [CRM, TRV, GS, KO, IBM, INTC]
+  B: [NKE, HD, VZ, PG, AXP, DOW]
+period_rule: Apply run_reward_mechanism.split_market_dates to the complete regular-session US exchange calendar within window. Fit on the first two thirds of the first half, validate on the rest of that half, test on the second half, each with its own warm-up.
+scope: A retrospective out-of-development holdout among US large-cap stocks. This selection was frozen before requesting holdout prices in this revision and does not imply prospective selection in 2024.
