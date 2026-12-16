@@ -40,6 +40,7 @@ def dump(nb, target):
 
 
 PAIRS = {"W3W4": ("W3", "W4"), "W5W6": ("W5", "W6")}
+COMPLETE_SECTIONS = {*PAIRS.values(), ("W2","W3","W4")}
 
 
 def alias(template, window):
@@ -112,7 +113,7 @@ def append(parent, final_section, old_template, template, window, target):
     fields = notebook_assignments(old_template)
     if "paired_windows" in fields:
         previous = ast.literal_eval(fields["paired_windows"])
-        if tuple(previous) not in PAIRS.values() or previous[-1] != prev:
+        if tuple(previous) not in COMPLETE_SECTIONS or previous[-1] != prev:
             raise ValueError("Unexpected preceding pair")
         bins = partition(blobs, previous)
     else:

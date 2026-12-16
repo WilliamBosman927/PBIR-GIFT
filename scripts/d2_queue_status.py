@@ -143,7 +143,7 @@ def inspect_queue(template, snapshot):
 
 def comparison(pair_status, single_status):
     """Descriptive throughput proxy. Different windows need not cost the same."""
-    if len(single_status["windows"])!=1 or len(pair_status["windows"])!=2:
+    if len(single_status["windows"])!=1 or len(pair_status["windows"]) not in (2,3):
         raise ValueError("One paired and one single run required")
     exact = {parse_label(j["label"])[1:]:j["seconds"] for j in single_status["jobs"]}
     totals = {}
@@ -166,6 +166,31 @@ def comparison(pair_status, single_status):
     return totals
 
 
+def throughput_by_kind(status, reference):
+    """Use median W2 unit times for mixed-seed dual launches, never cached work."""
+    if len(reference["windows"])!=1 or len(status["windows"]) not in (2,3):
+        raise ValueError("A serial reference and a multi-window run are required")
+    known = {}
+    for job in reference["jobs"]:
+        known.setdefault(kind(job["label"]), []).append(job["seconds"])
+    proxy = {k:median(v) for k,v in known.items()}
+    rows = {}
+    for batch in status["pairs"]:
+        ks = [kind(u) for u in batch["labels"]]
+        if len(ks)!=2 or batch["workers"]!=2 or any(k not in proxy for k in ks):
+            continue
+        for group in ("all", "+".join(sorted(ks))):
+            entry = rows.setdefault(group,dict(n=0,proxy_s=0.,actual_s=0.))
+            entry["n"] += 1
+            entry["proxy_s"] += sum(proxy[k] for k in ks)
+            entry["actual_s"] += batch["seconds"]
+    for row in rows.values():
+        row["ratio"] = round(row["proxy_s"]/row["actual_s"],3)
+        for key in ("proxy_s","actual_s"):
+            row[key] = round(row[key],2)
+    return rows
+
+
 if __name__=="__main__":
     p = argparse.ArgumentParser(description=__doc__)
     for key in ["snapshot","template","reference-snapshot","reference-template","output"]:
@@ -177,6 +202,7 @@ if __name__=="__main__":
     if a.reference_snapshot:
         ref = inspect_queue(a.reference_template,a.reference_snapshot)
         report["paired_throughput_vs_single"] = comparison(report,ref)
+        report["throughput_by_kind"] = throughput_by_kind(report,ref)
         report["reference_snapshot_sha256"] = ref["snapshot_sha256"]
     if a.output:
         stash(a.output,(json.dumps(report,indent=2,allow_nan=False)+"\n").encode())

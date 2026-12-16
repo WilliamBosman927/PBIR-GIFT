@@ -142,16 +142,27 @@ class GenerationTests(unittest.TestCase):
                 g.generate(self.root,self.spec,"W1","pbir",42,bad)
         self.assertFalse((g.directory(self.root,"W1","pbir",42)/"selection.json").exists())
 
-    def test_real_one_episode_with_fake_transport(self):
+    def test_real_training_and_finite_feedback_with_fake_transport(self):
         import torch
         spec=copy.deepcopy(self.spec)
         spec["cfg"]["experiment"]={"max_iterations":1,"sample_count":1}
+        # The feedback compares the first and second halves of training.
+        # A one-episode fixture cannot produce both means. Keep one candidate
+        # and one round, with the minimum two episodes for this diagnostic.
+        spec["cfg"]["ppo"]["max_episodes"]=2
         old=torch.get_num_threads()
         try:
             torch.set_num_threads(1)
             with patch("torch.cuda.is_available",return_value=False):
                 path=g.generate(self.root,spec,"W1","pbir",42,provider)
                 self.assertEqual(json.loads(path.read_bytes())["source"]["method"],"pbir")
+                records=list(self.root.rglob("round_01/train_1.json"))
+                self.assertEqual(len(records),1)
+                stats=json.loads(records[0].read_bytes())["data"]
+                self.assertIn("first half avg=", stats["training_diagnostics"])
+                self.assertIn("second half avg=", stats["training_diagnostics"])
+                self.assertNotRegex(stats["training_diagnostics"].lower(),r"\b(?:nan|inf)\b")
+                json.dumps(stats,allow_nan=False)
         finally:
             torch.set_num_threads(old)
 

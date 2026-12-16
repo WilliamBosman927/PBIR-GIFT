@@ -17,11 +17,12 @@ from build_revision_colab import notebook_assignments, prior_bundle
 from revision_checkpoints import archive
 
 
-def fake(monkeypatch, completed=(), failed=None, ram=(9, 12), preexisting=None):
+def fake(monkeypatch, completed=(), failed=None, ram=(9, 12), preexisting=None,
+         windows=("W3", "W4")):
     calls, started, sent, active, peak = [], [], [], set(), []
     state = SimpleNamespace(project=ROOT, root=Path("unused"), done=set(completed),
                             runtime={"gpu": "Tesla T4"})
-    order = pq.batches(("W3", "W4"), set(completed))
+    order = pq.batches(windows, set(completed))
     by_cmd = {tuple(group(k)[0]): k for batch in order for k in batch}
     counters = {}
 
@@ -113,6 +114,46 @@ def test_asymmetric_resume_without_secrets(monkeypatch):
     for batch in order:
         run(batch)
     assert not calls and len(s.done) == 56 and len(started) == 4
+
+
+def test_three_windows_with_only_two_concurrent_workers(monkeypatch):
+    windows = ("W2","W3","W4")
+    completed = sq.scope("W2")[:14]
+    run, order, started, calls, sent, peak, state = fake(
+        monkeypatch,completed=completed,windows=windows)
+    assert len(order)==35 and all(len(pair)==2 for pair in order)
+    assert sum(all("__source_" in k for k in pair) for pair in order)==7
+    for batch in order:
+        assert len({parse_label(k)[0] for k in batch})==len(batch)
+        run(batch)
+    assert len(started)==len(set(started))==70 and max(peak)==2
+    assert not set(started).intersection(completed)
+    assert len(state.done)==84 and len(calls)==1
+    for w in windows:
+        assert [u for u in started if u.startswith(w)]==[u for u in sq.scope(w) if u not in completed]
+    assert {k for k,ok,_ in sent if ok}==set(started)
+    assert sum(not ok for _,ok,_ in sent)==15
+
+
+def test_recovery_snapshot_if_present(tmp_path):
+    path = ROOT/"results/d2_w2_20261214/snapshots/W2_live_08dc85148ff08cbe.ipynb"
+    if not path.exists() or not (sq.FOLDER/"manifest.json").exists():
+        pytest.skip("Private recovery inputs required")
+    from d2_queue_status import inspect_queue
+    out = tmp_path/"resume.ipynb"
+    windows = ("W2","W3","W4")
+    pq.build(windows,out,[path])
+    before = inspect_queue(out,out)
+    assert not before["queue_finished"]
+    assert [before["windows"][w]["completed_units"] for w in windows]==[14,0,0]
+    assert before["windows"]["W2"]["next_unconfirmed"]=="W2_f123__arms_pure_gift_29"
+    for w in windows:
+        ready = sq.extract(w,out,out,tmp_path/w)
+        assert ready==(set(sq.scope(w)[:14]) if w=="W2" else set())
+    assert sha(prior_bundle(out))==pq.BUNDLE_ID
+    for count in (1,4):
+        with pytest.raises(ValueError):
+            pq.batches(tuple(f"W{i+2}" for i in range(count)),set())
 
 
 def test_reject_dirty_or_unexpected_worker(monkeypatch):

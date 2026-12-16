@@ -46,3 +46,17 @@ def test_private_w2_snapshot_if_present():
     assert output["windows"]["W2"]["four_arm_paths"]==12
     assert output["windows"]["W2"]["partial_candidates"]==5
     assert not output["queue_finished"] and len(output["jobs"])==8
+
+
+def test_mixed_seed_throughput_uses_median_and_only_completed_pairs():
+    a,b,c=[qs.scope("W2")[i] for i in (4,8,12)]
+    left,right=qs.scope("W2")[16],qs.scope("W4")[4]
+    jobs=[dict(label=k,seconds=v) for k,v in zip((a,b,c),(8,10,22))]
+    ref=dict(windows=["W2"],jobs=jobs)
+    sample=dict(windows=["W2","W3","W4"],pairs=[
+        dict(labels=[left,right],workers=2,seconds=12.5),
+        dict(labels=[a,b],workers=1,seconds=20),
+        dict(labels=[c],workers=1,seconds=22)])
+    assert qs.comparison(sample,ref)=={}
+    got=qs.throughput_by_kind(sample,ref)
+    assert got["all"]==got["source+source"]==dict(n=1,proxy_s=20,actual_s=12.5,ratio=1.6)

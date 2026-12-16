@@ -1,4 +1,4 @@
-"""Run two different frozen D2 windows on one T4, with separate workers and receipts.
+"""Schedule two or three frozen D2 windows on one T4 with at most two workers.
 
 Only the Colab scheduler changes. group(), data, inference requests, training,
 checkpoint(), Session and the single-window audit all come from the locked study.
@@ -20,8 +20,9 @@ from d2_window_queue import BUNDLE_ID, check_sources, scope, validate
 
 
 def windows_ok(windows):
-    if not isinstance(windows, (list, tuple)) or len(windows) != 2 or len(set(windows)) != 2:
-        raise ValueError("Supply two distinct windows")
+    if (not isinstance(windows, (list, tuple)) or len(windows) not in (2,3)
+            or len(set(windows)) != len(windows)):
+        raise ValueError("Supply two or three distinct windows")
     if not set(windows) <= set(WINDOWS[1:]):
         raise ValueError("W1 is already finalized separately")
     return tuple(windows)
@@ -48,10 +49,56 @@ def partition(blobs, windows):
 
 
 def batches(windows, done):
-    # Group the same position in the frozen schedules. On resume, fill idle
-    # slots immediately, preserving the order within each individual window.
     queues = [[u for u in scope(w) if u not in done] for w in windows_ok(windows)]
+    if len(queues)==3 or len(queues[0])!=len(queues[1]):
+        return align(queues)
+    # Retain the original fresh two-window notebooks byte for byte.
     return [tuple(q[i] for q in queues if i < len(q)) for i in range(max(map(len, queues)))]
+
+
+def align(queues):
+    """Minimize projected elapsed time for synchronous launches of at most two tasks.
+
+    After an interruption, blindly zipping two suffixes can pair every long
+    generation with a short evaluation. Use approximate W2 durations in seconds
+    solely for scheduling. Never inspect a score, change a trial or reorder a
+    window. Ties favour finishing the earlier window and keeping workers busy.
+    """
+    from functools import lru_cache
+    from itertools import combinations
+
+    if len(queues) not in (2,3):
+        raise ValueError("Expected two or three task queues")
+    costs = {"source":2320, "arms":142, "baseline":19, "traditional":12}
+    durations = [[costs[parse_label(u)[2].split("_")[0]] for u in q] for q in queues]
+    end = tuple(map(len, queues))
+    choices = {}
+
+    @lru_cache(None)
+    def solve(pos):
+        if pos == end:
+            return (0,)*(len(end)+2)
+        active = [i for i,n in enumerate(pos) if n<end[i]]
+        best = None
+        for width in (2,1):
+            for pair in combinations(active,width):
+                new = tuple(n+int(i in pair) for i,n in enumerate(pos))
+                dt = max(durations[i][pos[i]] for i in pair)
+                future = solve(new)
+                metric = (dt+future[0], *(future[i+1]+(dt if i in active else 0)
+                                          for i in range(len(end))), 1+future[-1])
+                if best is None or metric<best:
+                    best = metric
+                    choices[pos] = (new,tuple(queues[i][pos[i]] for i in pair))
+        return best
+
+    pos = (0,)*len(end)
+    solve(pos)
+    order = []
+    while pos!=end:
+        pos, batch = choices[pos]
+        order.append(batch)
+    return order
 
 
 def resources():
@@ -226,7 +273,7 @@ def driver():
 def build(windows, target, paths=()):
     windows = windows_ok(windows)
     source = check_sources(windows[0])
-    if check_sources(windows[1]) != source:
+    if any(check_sources(w) != source for w in windows[1:]):
         raise ValueError("Different frozen packages")
     blobs = collect(paths, BUNDLE_ID)
     bins = partition(blobs, windows)
@@ -269,7 +316,8 @@ def build(windows, target, paths=()):
         cells.append(make_cell("code", f"{tag}_pair_{i+1:02d}",
                                "#@title " + " / ".join(pair) + f"\nrun_pair({pair!r})\n"))
     complete = sorted(set(pending) | done)
-    cells.append(make_cell("code", tag+"_status", "#@title 核对两窗回执\n"
+    status_title = "核对两窗回执" if len(windows)==2 else "核对三窗回执"
+    cells.append(make_cell("code", tag+"_status", f"#@title {status_title}\n"
                            f"if session.done != set({complete!r}):\n    raise RuntimeError('Incomplete queue')\n"
                            'del run_pair\nprint("QUEUE_VERIFIED", sorted(session.done))\n'))
     for cell in cells:
@@ -289,7 +337,7 @@ def build(windows, target, paths=()):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--windows", nargs=2, choices=WINDOWS[1:], required=True)
+    p.add_argument("--windows", nargs="+", choices=WINDOWS[1:], required=True)
     p.add_argument("--template", type=Path, required=True)
     p.add_argument("--resume", type=Path, nargs="+", default=[])
     a = p.parse_args()
